@@ -832,7 +832,9 @@ function renderAllHeadsGrid(data) {
   data.all_heads.forEach((mat, hIdx) => {
     const card = document.createElement("div");
     card.className = "mini-head-card";
-    card.innerHTML = `<h3>Layer ${data.layer} · Head ${hIdx} (click to zoom)</h3>`;
+    const cardTitle = document.createElement("h3");
+    cardTitle.textContent = `Layer ${data.layer} · Head ${hIdx} (click to zoom)`;
+    card.appendChild(cardTitle);
     const tbl = document.createElement("table");
     tbl.className = "mini-heatmap";
     mat.forEach((row, q) => {
