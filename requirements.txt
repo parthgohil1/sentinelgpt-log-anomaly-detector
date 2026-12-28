@@ -1,0 +1,17 @@
+# Core ML (for NVIDIA GPUs, install the CUDA wheel matching your driver first; see README.md)
+torch>=2.5
+numpy>=1.26
+
+# Web API & dashboard (server.py)
+starlette>=0.38
+uvicorn>=0.30
+python-multipart>=0.0.9
+pypdf>=4.0
+
+# Live web-app integration demo (demo_app_integration.py)
+requests>=2.31
+
+# Optional: legacy Streamlit playground (app.py)
+streamlit>=1.40
+altair>=5.0
+pandas>=2.0

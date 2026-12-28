@@ -1,0 +1,71 @@
+{
+  "model": "gpt",
+  "preset": "small",
+  "config": {
+    "vocab_size": 65,
+    "block_size": 128,
+    "n_embd": 256,
+    "n_head": 4,
+    "n_layer": 4,
+    "dropout": 0.2
+  },
+  "params": 3222593,
+  "best_val_loss": 1.5898525714874268,
+  "history": [
+    {
+      "step": 0,
+      "train_loss": 4.22363,
+      "val_loss": 4.22205
+    },
+    {
+      "step": 300,
+      "train_loss": 2.09245,
+      "val_loss": 2.15079
+    },
+    {
+      "step": 600,
+      "train_loss": 1.74586,
+      "val_loss": 1.8808
+    },
+    {
+      "step": 900,
+      "train_loss": 1.62771,
+      "val_loss": 1.79857
+    },
+    {
+      "step": 1200,
+      "train_loss": 1.55464,
+      "val_loss": 1.73291
+    },
+    {
+      "step": 1500,
+      "train_loss": 1.51423,
+      "val_loss": 1.69708
+    },
+    {
+      "step": 1800,
+      "train_loss": 1.46047,
+      "val_loss": 1.66435
+    },
+    {
+      "step": 2100,
+      "train_loss": 1.42812,
+      "val_loss": 1.6399
+    },
+    {
+      "step": 2400,
+      "train_loss": 1.40008,
+      "val_loss": 1.60718
+    },
+    {
+      "step": 2700,
+      "train_loss": 1.38616,
+      "val_loss": 1.60973
+    },
+    {
+      "step": 3000,
+      "train_loss": 1.37049,
+      "val_loss": 1.58985
+    }
+  ]
+}

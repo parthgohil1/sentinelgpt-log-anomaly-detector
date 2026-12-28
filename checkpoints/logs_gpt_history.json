@@ -1,0 +1,52 @@
+{
+  "model": "gpt",
+  "preset": "tiny",
+  "domain": "anomaly",
+  "config": {
+    "vocab_size": 66,
+    "block_size": 288,
+    "n_embd": 192,
+    "n_head": 4,
+    "n_layer": 4,
+    "dropout": 0.1
+  },
+  "params": 1858242,
+  "best_val_loss": 0.23734678328037262,
+  "history": [
+    {
+      "step": 0,
+      "train_loss": 4.25568,
+      "val_loss": 4.25639
+    },
+    {
+      "step": 300,
+      "train_loss": 0.28717,
+      "val_loss": 0.28545
+    },
+    {
+      "step": 600,
+      "train_loss": 0.25678,
+      "val_loss": 0.25792
+    },
+    {
+      "step": 900,
+      "train_loss": 0.24419,
+      "val_loss": 0.24411
+    },
+    {
+      "step": 1200,
+      "train_loss": 0.23873,
+      "val_loss": 0.2398
+    },
+    {
+      "step": 1500,
+      "train_loss": 0.23734,
+      "val_loss": 0.23851
+    },
+    {
+      "step": 1800,
+      "train_loss": 0.23735,
+      "val_loss": 0.23735
+    }
+  ]
+}

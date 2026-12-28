@@ -1,0 +1,36 @@
+{
+  "seed": 2026,
+  "schema": "JSON structured HTTP/API/auth server logs",
+  "splits": {
+    "train_normal": {
+      "file": "train_normal.txt",
+      "lines": 8000,
+      "chars": 1858569,
+      "only_normal": true
+    },
+    "val_normal": {
+      "file": "val_normal.txt",
+      "lines": 1200,
+      "chars": 278913,
+      "only_normal": true
+    },
+    "test_labeled": {
+      "file": "test_labeled.jsonl",
+      "lines": 1260,
+      "normal_count": 630,
+      "anomaly_count": 630,
+      "categories": {
+        "brute_force": 90,
+        "crash_exception": 90,
+        "latency_status_anomaly": 90,
+        "malformed_json": 90,
+        "normal": 560,
+        "normal_edge": 70,
+        "path_traversal": 90,
+        "sql_injection": 90,
+        "xss": 90
+      }
+    }
+  },
+  "leakage_policy": "train_normal and val_normal contain strictly normal logs; test_labeled is held-out and never used for training or default threshold calibration."
+}

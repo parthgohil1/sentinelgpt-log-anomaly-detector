@@ -1,0 +1,60 @@
+{
+  "model": "bigram",
+  "history": [
+    {
+      "step": 0,
+      "train_loss": 4.73047,
+      "val_loss": 4.72407
+    },
+    {
+      "step": 300,
+      "train_loss": 2.81099,
+      "val_loss": 2.8249
+    },
+    {
+      "step": 600,
+      "train_loss": 2.54344,
+      "val_loss": 2.56822
+    },
+    {
+      "step": 900,
+      "train_loss": 2.4932,
+      "val_loss": 2.50883
+    },
+    {
+      "step": 1200,
+      "train_loss": 2.48626,
+      "val_loss": 2.50347
+    },
+    {
+      "step": 1500,
+      "train_loss": 2.46647,
+      "val_loss": 2.49209
+    },
+    {
+      "step": 1800,
+      "train_loss": 2.46826,
+      "val_loss": 2.4936
+    },
+    {
+      "step": 2100,
+      "train_loss": 2.46965,
+      "val_loss": 2.48457
+    },
+    {
+      "step": 2400,
+      "train_loss": 2.46381,
+      "val_loss": 2.48789
+    },
+    {
+      "step": 2700,
+      "train_loss": 2.47378,
+      "val_loss": 2.49106
+    },
+    {
+      "step": 3000,
+      "train_loss": 2.46125,
+      "val_loss": 2.48973
+    }
+  ]
+}

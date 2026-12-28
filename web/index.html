@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SentinelGPT — AI Server Log Anomaly &amp; Intrusion Detector</title>
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2.5L4 6V11.8C4 16.9 7.4 20.9 12 22C16.6 20.9 20 16.9 20 11.8V6L12 2.5Z" stroke="currentColor" stroke-width="1.9" fill="rgba(110,231,183,0.14)"/>
+            <path d="M8.6 12.2L10.9 14.5L15.6 9.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1>SentinelGPT</h1>
+          <p class="subtitle">AI Server Log Anomaly &amp; Intrusion Detector · From-scratch PyTorch Transformer (mini-GPT)</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="status-pill" id="devicePill">
+          <span class="dot" id="deviceDot"></span>
+          <span id="deviceLabel">Detecting device...</span>
+        </div>
+        <select id="modelSelect" class="model-select" aria-label="Select checkpoint">
+          <option value="">Loading checkpoints...</option>
+        </select>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Workspace views">
+      <button class="tab active" data-tab="scanner" role="tab" aria-selected="true">Anomaly Scanner</button>
+      <button class="tab" data-tab="eval" role="tab" aria-selected="false">Eval &amp; Benchmarks</button>
+      <button class="tab" data-tab="attention" role="tab" aria-selected="false">Attention Lab</button>
+      <button class="tab" data-tab="playground" role="tab" aria-selected="false">Log / Token Playground</button>
+      <button class="tab" data-tab="train" role="tab" aria-selected="false">Train Studio</button>
+      <button class="tab" data-tab="architecture" role="tab" aria-selected="false">How It Works</button>
+    </nav>
+
+    <main class="main-content">
+      <!-- TAB 1: ANOMALY SCANNER (PRIMARY SHOWCASE) -->
+      <section id="tab-scanner" class="panel-view active" role="tabpanel">
+        <div class="scanner-grid">
+          <aside class="card controls-card">
+            <div class="card-header">
+              <h2>Log Line Inspector</h2>
+              <span class="badge" id="modelMetaBadge">—</span>
+            </div>
+
+            <div class="mode-toggle" role="tablist" aria-label="Scan mode">
+              <button type="button" id="scanSingleTab" class="pill active">Single Line</button>
+              <button type="button" id="scanBatchTab" class="pill">Batch Scan</button>
+            </div>
+
+            <div id="singleScanControls">
+              <div class="field">
+                <label class="field-label">Held-out test examples</label>
+                <div class="chip-row" id="exampleChips">
+                  <span class="card-sub">Loading test examples...</span>
+                </div>
+              </div>
+
+              <div class="field">
+                <div class="slider-head">
+                  <label class="field-label no-mb" for="logInput">Server log line <span class="hint">(Ctrl+Enter to scan)</span></label>
+                  <span class="mono-val ctx-counter" id="logLenCounter">0 chars</span>
+                </div>
+                <textarea id="logInput" rows="4" placeholder='Paste any JSON HTTP/API/auth log line, SQLi/XSS payload, crash trace, or truncated line...'></textarea>
+              </div>
+            </div>
+
+            <div id="batchScanControls" hidden>
+              <div class="field">
+                <div class="slider-head">
+                  <label class="field-label no-mb" for="batchLogInput">Paste multiple log lines <span class="hint">(max 100)</span></label>
+                  <button type="button" id="loadBatchSampleBtn" class="btn-ghost">Load Mixed Sample</button>
+                </div>
+                <textarea id="batchLogInput" rows="8" placeholder="One log line per row..."></textarea>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="scoreModeSelect">Anomaly scoring signal</label>
+              <select id="scoreModeSelect" class="model-select full-w">
+                <option value="gpt_hybrid">GPT Localized Hybrid (Mean + Top-8 + EOS z-score)</option>
+                <option value="gpt_mean_nll">GPT Mean NLL (Classic Perplexity)</option>
+                <option value="gpt_p95_nll">GPT P95 Char Surprise (Tail Spike)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="thresholdModeSelect">Decision threshold <span class="hint">(calibrated leak-free)</span></label>
+              <select id="thresholdModeSelect" class="model-select full-w">
+                <option value="val_p99">Val Normal P99 (Default · ~1% FPR target)</option>
+                <option value="val_p98">Val Normal P98 (~2% FPR target)</option>
+                <option value="val_p95">Val Normal P95 (Sensitive · ~5% FPR)</option>
+                <option value="val_p995">Val Normal P99.5 (Strict · ~0.5% FPR)</option>
+                <option value="val_mean_plus_3std">Val Mean + 3σ</option>
+                <option value="oracle_f1_ref">Oracle F1 (test ref only)</option>
+                <option value="custom">Custom threshold...</option>
+              </select>
+            </div>
+
+            <div class="field" id="customThrWrap" hidden>
+              <label class="field-label" for="customThrInput">Custom threshold value</label>
+              <input type="number" id="customThrInput" step="0.05" value="2.0" />
+            </div>
+
+            <div class="action-row">
+              <button type="button" id="scanBtn" class="btn btn-primary">Scan Log Line</button>
+              <button type="button" id="clearScanBtn" class="btn btn-secondary">Clear</button>
+            </div>
+
+            <p class="error-msg" id="scanError" hidden></p>
+            <p class="footnote">Train &amp; val splits contain <strong>strictly normal logs</strong>. Deployed thresholds are calibrated from <code>val_normal.txt</code> only.</p>
+          </aside>
+
+          <div class="right-stack">
+            <!-- Single-line verdict & gauge -->
+            <div id="singleResultArea" class="right-stack">
+              <div class="card verdict-card" id="verdictCard">
+                <div class="verdict-top">
+                  <div class="verdict-left">
+                    <div class="verdict-label-row">
+                      <span class="verdict-pill idle" id="verdictBadge">READY</span>
+                      <span class="severity-pill" id="severityBadge" hidden>Normal</span>
+                      <span class="mini-pill" id="oovBadge" hidden>0 OOV</span>
+                    </div>
+                    <h2 id="verdictTitle">Paste a log line or pick a test example</h2>
+                    <p class="card-sub" id="verdictSub">SentinelGPT scores every character using next-token log-likelihood from normal traffic.</p>
+                    <div class="bigram-strip" id="bigramStrip" hidden>
+                      <span>Bigram Baseline:</span>
+                      <strong id="bigramVerdict">—</strong>
+                      <span class="mono-val" id="bigramStats">—</span>
+                    </div>
+                  </div>
+                  <div class="gauge-wrap">
+                    <div id="pplGauge"></div>
+                  </div>
+                </div>
+
+                <div class="kpi-strip four-plus">
+                  <div class="kpi-mini">
+                    <span class="kpi-label">Active Score / Thr</span>
+                    <span class="kpi-value" id="scanActiveScore">—</span>
+                  </div>
+                  <div class="kpi-mini">
+                    <span class="kpi-label">Perplexity (exp NLL)</span>
+                    <span class="kpi-value" id="scanPpl">—</span>
+                  </div>
+                  <div class="kpi-mini">
+                    <span class="kpi-label">Peak / P95 NLL</span>
+                    <span class="kpi-value" id="scanPeakNll">—</span>
+                  </div>
+                  <div class="kpi-mini">
+                    <span class="kpi-label">End Boundary (↵)</span>
+                    <span class="kpi-value" id="scanEosNll">—</span>
+                  </div>
+                  <div class="kpi-mini">
+                    <span class="kpi-label">Latency</span>
+                    <span class="kpi-value" id="scanLatency">—</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Character-by-Character Surprise Heatmap -->
+              <div class="card heatmap-card">
+                <div class="card-header wrap">
+                  <div>
+                    <h2>Character-by-Character Surprise Heatmap</h2>
+                    <p class="card-sub">Every character scored by <code>−log P(char | preceding context)</code>. Hover any tile to see what GPT expected instead.</p>
+                  </div>
+                  <div class="surprise-legend">
+                    <span>Expected (0)</span>
+                    <div class="surprise-bar"></div>
+                    <span>Shocking (6.5+ nats)</span>
+                  </div>
+                </div>
+
+                <div id="charHoverReadout" class="hover-readout">
+                  Hover any character tile below to inspect exact probability, NLL (nats), local perplexity, and GPT's top expected character.
+                </div>
+
+                <div id="charHeatmap" class="char-heatmap">
+                  <span class="placeholder-text">Character surprise heatmap will render here after scanning a log line.</span>
+                </div>
+
+                <div id="spansWrap" class="spans-wrap" hidden>
+                  <span class="field-label no-mb">Highest-surprise substrings:</span>
+                  <div id="spansList" class="spans-list"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Batch scan results -->
+            <div id="batchResultArea" class="card" hidden>
+              <div class="card-header wrap">
+                <div>
+                  <h2>Batch Scan Results</h2>
+                  <p class="card-sub">Sorted by anomaly score descending. Click any row to inspect its character surprise heatmap.</p>
+                </div>
+                <span class="badge" id="batchSummaryBadge">—</span>
+              </div>
+              <div class="kpi-strip">
+                <div class="kpi-mini">
+                  <span class="kpi-label">Scanned</span>
+                  <span class="kpi-value" id="batchTotal">—</span>
+                </div>
+                <div class="kpi-mini">
+                  <span class="kpi-label">Anomalous</span>
+                  <span class="kpi-value danger-text" id="batchAnom">—</span>
+                </div>
+                <div class="kpi-mini">
+                  <span class="kpi-label">Normal</span>
+                  <span class="kpi-value accent-text" id="batchNorm">—</span>
+                </div>
+                <div class="kpi-mini">
+                  <span class="kpi-label">Avg Latency</span>
+                  <span class="kpi-value" id="batchLatency">—</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Verdict</th>
+                      <th>Score</th>
+                      <th>PPL</th>
+                      <th>P95 NLL</th>
+                      <th>OOV</th>
+                      <th>Log Preview</th>
+                    </tr>
+                  </thead>
+                  <tbody id="batchTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: EVAL & BENCHMARKS -->
+      <section id="tab-eval" class="panel-view" role="tabpanel">
+        <div class="callout-card">
+          <div>
+            <strong>Leak-Free Evaluation Protocol</strong>
+            <p id="evalProtocolText">Loading evaluation report...</p>
+          </div>
+          <div class="eval-controls">
+            <select id="evalScorerSelect" class="model-select" aria-label="Evaluation scorer">
+              <option value="gpt_hybrid">GPT Localized Hybrid</option>
+              <option value="gpt_mean_nll">GPT Mean NLL (PPL)</option>
+              <option value="gpt_p95_nll">GPT P95 Surprise</option>
+              <option value="bigram_mean_nll">Bigram Baseline</option>
+            </select>
+            <select id="evalThresholdSelect" class="model-select" aria-label="Evaluation threshold">
+              <option value="val_p99">Val P99 (Deployed)</option>
+              <option value="val_p98">Val P98</option>
+              <option value="val_p95">Val P95</option>
+              <option value="val_p995">Val P99.5</option>
+              <option value="val_mean_plus_3std">Val Mean+3σ</option>
+              <option value="oracle_f1_ref">Oracle F1 (Ref)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="kpi-grid five-col">
+          <div class="card kpi-card">
+            <span class="kpi-label">ROC-AUC</span>
+            <span class="kpi-big accent" id="evalRocAuc">—</span>
+            <span class="kpi-note" id="evalPrAucNote">PR-AUC: —</span>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">F1 Score</span>
+            <span class="kpi-big" id="evalF1">—</span>
+            <span class="kpi-note" id="evalThrNote">Threshold: —</span>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">Precision</span>
+            <span class="kpi-big" id="evalPrecision">—</span>
+            <span class="kpi-note">Low alert fatigue</span>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">Recall (TPR)</span>
+            <span class="kpi-big" id="evalRecall">—</span>
+            <span class="kpi-note" id="evalOracleNote">Oracle F1: —</span>
+          </div>
+          <div class="card kpi-card">
+            <span class="kpi-label">False Positive Rate</span>
+            <span class="kpi-big" id="evalFpr">—</span>
+            <span class="kpi-note" id="evalAccuracyNote">Accuracy: —</span>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header wrap">
+              <div>
+                <h2>ROC Curve — GPT vs Bigram Baseline</h2>
+                <p class="card-sub">Area under curve on held-out labeled test set</p>
+              </div>
+              <div class="chart-legend" id="rocLegend"></div>
+            </div>
+            <div id="rocChartWrap" class="chart-wrap compact-chart"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header wrap">
+              <div>
+                <h2>Confusion Matrix</h2>
+                <p class="card-sub" id="cmSub">Active scorer &amp; threshold</p>
+              </div>
+            </div>
+            <div id="confusionMatrix" class="cm-grid"></div>
+            <div class="ppl-compare-strip" id="pplCompareStrip"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header wrap">
+              <div>
+                <h2>Score Distribution (Normal vs Anomalous)</h2>
+                <p class="card-sub">Emerald = normal held-out logs · Coral = anomalous logs · Dashed line = threshold</p>
+              </div>
+            </div>
+            <div id="histChartWrap" class="chart-wrap compact-chart"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header wrap">
+              <div>
+                <h2>Detection Rate by Category</h2>
+                <p class="card-sub">Recall for attack/crash classes · FPR for normal classes</p>
+              </div>
+            </div>
+            <div id="categoryBreakdown" class="cat-bars"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header wrap">
+            <h2>Model Comparison Table (Val P99 Leak-Free Threshold)</h2>
+            <span class="badge">Held-Out Test Set</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Model / Scorer</th>
+                  <th>ROC-AUC</th>
+                  <th>PR-AUC</th>
+                  <th>Precision</th>
+                  <th>Recall</th>
+                  <th>F1</th>
+                  <th>FPR</th>
+                  <th>Val P99 Thr</th>
+                  <th>Oracle F1 (ref)</th>
+                </tr>
+              </thead>
+              <tbody id="comparisonTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Training &amp; Validation Loss Curves (Normal Logs)</h2>
+              <p class="card-sub">Solid = validation loss · Dashed = training loss · Hover dots for exact values</p>
+            </div>
+            <div class="chart-legend" id="chartLegend"></div>
+          </div>
+          <div id="lossChartWrap" class="chart-wrap"></div>
+          <div id="chartTooltip" class="chart-tooltip" hidden></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ATTENTION LAB -->
+      <section id="tab-attention" class="panel-view" role="tabpanel">
+        <div class="card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Causal Self-Attention Inspector</h2>
+              <p class="card-sub">Inspect which earlier log tokens GPT attends to. Upper triangle is strictly masked to <code>0.00</code>.</p>
+            </div>
+            <div class="attn-view-toggle">
+              <button type="button" id="viewSingleBtn" class="pill active">Single Heatmap</button>
+              <button type="button" id="viewGridBtn" class="pill">Compare All Heads</button>
+            </div>
+          </div>
+
+          <div class="attn-controls">
+            <div class="field grow">
+              <label class="field-label" for="attnTextInput">Input log snippet (max 48 characters displayed)</label>
+              <div class="input-action">
+                <input type="text" id="attnTextInput" value='{"method":"GET","path":"/api/v1/users/1'\'' OR 1=1' maxlength="96" />
+                <button type="button" id="attnRunBtn" class="btn btn-primary">Inspect</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label">Layer</label>
+              <div class="pill-group" id="layerPills"></div>
+            </div>
+
+            <div class="field" id="headSelectorWrap">
+              <label class="field-label">Head</label>
+              <div class="pill-group" id="headPills"></div>
+            </div>
+          </div>
+
+          <div class="token-strip-wrap">
+            <span class="field-label no-mb">Click a query token to trace its attention:</span>
+            <div id="tokenStrip" class="token-strip"></div>
+          </div>
+
+          <div id="tokenFlowCard" class="token-flow-card" hidden>
+            <div class="flow-head">
+              <span id="flowTitle">Top sources for token</span>
+              <span class="attn-hover-info" id="flowSummary"></span>
+            </div>
+            <div id="flowBars" class="flow-bars"></div>
+          </div>
+
+          <div class="attn-toolbar">
+            <label class="toggle-row">
+              <input type="checkbox" id="attnValuesToggle" />
+              <span>Show weight numbers</span>
+            </label>
+            <div class="attn-legend">
+              <span>0.0</span>
+              <div class="legend-bar"></div>
+              <span>1.0</span>
+            </div>
+            <div class="attn-hover-info" id="attnHoverInfo">Hover any cell to inspect Query → Key weight</div>
+          </div>
+
+          <p class="error-msg" id="attnError" hidden></p>
+
+          <div class="heatmap-scroll" id="singleHeatmapWrap">
+            <div id="heatmapContainer" class="heatmap-container"></div>
+          </div>
+          <div id="allHeadsGrid" class="heads-grid" hidden></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Live Causal Mask Proof</h2>
+              <p class="card-sub">Mutate one future token and verify earlier logits stay <code>0.000000</code>.</p>
+            </div>
+            <div class="causal-controls">
+              <label class="inline-label">Mutate index:
+                <input type="number" id="causalPosInput" min="1" max="47" value="10" class="small-num" />
+              </label>
+              <button type="button" id="causalTestBtn" class="btn btn-primary compact-btn">Mutate &amp; Verify</button>
+            </div>
+          </div>
+          <div id="causalResult" class="causal-result">
+            <p class="card-sub">Click <strong>Mutate &amp; Verify</strong> to run a live forward-pass invariance test against your PyTorch model.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: PLAYGROUND (SECONDARY: SYNTHETIC LOG / LEGACY SHAKESPEARE) -->
+      <section id="tab-playground" class="panel-view" role="tabpanel">
+        <div class="playground-grid">
+          <aside class="card controls-card">
+            <div class="card-header">
+              <h2>Autoregressive Playground</h2>
+              <span class="badge" id="pgMetaBadge">Secondary</span>
+            </div>
+            <p class="card-sub" style="margin-bottom:12px;">Generate synthetic normal logs with <code>logs_gpt.pt</code>, or switch the header dropdown to <code>gpt.pt</code> to run the legacy Shakespeare model.</p>
+
+            <div class="field">
+              <label class="field-label">Starter prompts</label>
+              <div class="chip-row" id="starterChips">
+                <button type="button" class="chip" data-prompt='{"ts":"2026-11-12T08:15:00Z","level":"INFO","svc":"api-gateway"'>Normal Log</button>
+                <button type="button" class="chip" data-prompt='{"ts":"2026-11-12T08:15:00Z","level":"WARN","svc":"auth-service"'>Auth Log</button>
+                <button type="button" class="chip" data-prompt="ROMEO:&#10;">Shakespeare</button>
+                <button type="button" class="chip" data-prompt="">Blank</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="slider-head">
+                <label class="field-label no-mb" for="promptInput">Prompt <span class="hint">(Ctrl+Enter to stream)</span></label>
+                <span class="mono-val ctx-counter" id="ctxCounter">0 / 288 chars</span>
+              </div>
+              <textarea id="promptInput" rows="4" placeholder="Enter a prompt...">{"ts":"2026-11-12T08:15:00Z","level":"INFO","svc":"api-gateway"</textarea>
+              <div class="ctx-meter"><div class="ctx-meter-fill" id="ctxMeterFill"></div></div>
+            </div>
+
+            <div class="slider-group">
+              <div class="field">
+                <div class="slider-head">
+                  <label for="maxTokensInput">Max new tokens</label>
+                  <span class="mono-val" id="maxTokensVal">220</span>
+                </div>
+                <input type="range" id="maxTokensInput" min="20" max="600" step="20" value="220" />
+              </div>
+
+              <div class="field">
+                <div class="slider-head">
+                  <label for="tempInput">Temperature <span class="hint">(0 = greedy)</span></label>
+                  <span class="mono-val" id="tempVal">0.70</span>
+                </div>
+                <input type="range" id="tempInput" min="0" max="1.5" step="0.05" value="0.7" />
+              </div>
+
+              <div class="field">
+                <div class="slider-head">
+                  <label for="topKInput">Top-k <span class="hint">(0 = off)</span></label>
+                  <span class="mono-val" id="topKVal">20</span>
+                </div>
+                <input type="range" id="topKInput" min="0" max="66" step="1" value="20" />
+              </div>
+            </div>
+
+            <div class="inline-row">
+              <div class="field compact">
+                <label class="field-label" for="seedInput">Seed (0 = random)</label>
+                <input type="number" id="seedInput" min="0" value="0" />
+              </div>
+              <label class="toggle-row">
+                <input type="checkbox" id="skipUnknownInput" checked />
+                <span>Skip unknown chars</span>
+              </label>
+            </div>
+
+            <div class="action-row">
+              <button type="button" id="generateBtn" class="btn btn-primary">Generate Stream</button>
+              <button type="button" id="stopBtn" class="btn btn-secondary" disabled>Stop</button>
+            </div>
+
+            <p class="error-msg" id="genError" hidden></p>
+          </aside>
+
+          <div class="right-stack">
+            <div class="card output-card">
+              <div class="card-header wrap">
+                <h2>Generated Output</h2>
+                <div class="output-actions">
+                  <button type="button" id="continueBtn" class="btn-ghost">Continue →</button>
+                  <button type="button" id="copyBtn" class="btn-ghost">Copy</button>
+                  <button type="button" id="clearBtn" class="btn-ghost">Clear</button>
+                </div>
+              </div>
+
+              <div class="kpi-strip">
+                <div class="kpi-mini"><span class="kpi-label">Tokens</span><span class="kpi-value" id="statTokens">0</span></div>
+                <div class="kpi-mini"><span class="kpi-label">Latency</span><span class="kpi-value" id="statLatency">—</span></div>
+                <div class="kpi-mini"><span class="kpi-label">Throughput</span><span class="kpi-value" id="statSpeed">—</span></div>
+                <div class="kpi-mini"><span class="kpi-label">Context</span><span class="kpi-value" id="statContext">—</span></div>
+              </div>
+
+              <div class="terminal-wrap">
+                <pre class="output-stream" id="outputStream"><span class="placeholder-text">Click "Generate Stream" to sample synthetic normal logs from the active GPT model.</span></pre>
+              </div>
+            </div>
+
+            <div class="card prob-card">
+              <div class="card-header wrap">
+                <div>
+                  <h2>Next-Token Probability Explorer</h2>
+                  <p class="card-sub">Click any character bar to append it and watch next-token probabilities recompute.</p>
+                </div>
+                <div class="prob-actions">
+                  <span class="mini-pill" id="entropyBadge">Entropy: —</span>
+                  <span class="mini-pill" id="pplBadge">Perplexity: —</span>
+                  <button type="button" id="stepAutoBtn" class="btn-ghost accent-ghost">+1 Auto</button>
+                  <button type="button" id="undoStepBtn" class="btn-ghost" disabled>Undo</button>
+                </div>
+              </div>
+              <div id="probBars" class="prob-bars">
+                <p class="card-sub">Switch to this tab to load next-token probabilities.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: TRAIN STUDIO -->
+      <section id="tab-train" class="panel-view" role="tabpanel">
+        <div class="playground-grid">
+          <aside class="card controls-card">
+            <div class="card-header">
+              <h2>Train Custom Checkpoint</h2>
+              <span class="badge">Live SSE</span>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="runNameInput">Model name (<code>checkpoints/&lt;name&gt;.pt</code>)</label>
+              <input type="text" id="runNameInput" value="custom_logs" placeholder="e.g. prod_logs" />
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="trainProfileSelect">Training preset</label>
+              <select id="trainProfileSelect" class="model-select full-w">
+                <option value="quick">Quick Demo (300 steps · ~15s)</option>
+                <option value="tiny">Tiny (1,000 steps · ~45s)</option>
+                <option value="small">Small 3.2M (2,000 steps · ~2.5 min)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field-label">Upload <code>.txt</code>, <code>.log</code>, or <code>.pdf</code> (max 10 MB)</label>
+              <div class="dropzone" id="dropzone">
+                <input type="file" id="trainFileInput" accept=".txt,.log,.md,.py,.csv,.pdf" />
+                <div class="dropzone-text" id="dropzoneText">
+                  <strong>Click or drag a file here</strong>
+                  <span>Normal server logs, plain text, or code</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label" for="trainTextInput">Or paste normal logs / text (min ~1,000 chars)</label>
+              <textarea id="trainTextInput" rows="5" placeholder="Paste at least 1,000 characters of normal server logs..."></textarea>
+            </div>
+
+            <div class="action-row">
+              <button type="button" id="startTrainBtn" class="btn btn-primary">Start Training</button>
+              <button type="button" id="stopTrainBtn" class="btn btn-secondary" disabled>Cancel</button>
+            </div>
+            <p class="error-msg" id="trainError" hidden></p>
+          </aside>
+
+          <div class="right-stack">
+            <div class="card">
+              <div class="card-header wrap">
+                <h2>Live Training Monitor</h2>
+                <span class="badge" id="trainStatusBadge">Idle</span>
+              </div>
+              <div class="progress-wrap">
+                <div class="progress-track"><div class="progress-fill" id="trainProgressFill"></div></div>
+                <span class="mono-val" id="trainProgressLabel">0 / 0 steps</span>
+              </div>
+              <div class="kpi-strip">
+                <div class="kpi-mini"><span class="kpi-label">Train Loss</span><span class="kpi-value" id="tTrainLoss">—</span></div>
+                <div class="kpi-mini"><span class="kpi-label">Val Loss</span><span class="kpi-value accent-text" id="tValLoss">—</span></div>
+                <div class="kpi-mini"><span class="kpi-label">Best Val</span><span class="kpi-value" id="tBestVal">—</span></div>
+                <div class="kpi-mini"><span class="kpi-label">Elapsed</span><span class="kpi-value" id="tElapsed">—</span></div>
+              </div>
+              <div id="liveTrainChart" class="chart-wrap compact-chart">
+                <p class="card-sub">Start a training job to see live train/val loss curves update in real time.</p>
+              </div>
+            </div>
+
+            <div class="card" id="trainDoneCard" hidden>
+              <div class="card-header wrap">
+                <h2 id="trainDoneTitle">Training Complete</h2>
+                <button type="button" id="useTrainedBtn" class="btn btn-primary compact-btn">Open in Playground →</button>
+              </div>
+              <pre class="sample-box" id="trainSampleOut"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: HOW IT WORKS -->
+      <section id="tab-architecture" class="panel-view" role="tabpanel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Anomaly Detection Pipeline</h2>
+            <span class="badge">gpt.py + anomaly.py + evaluate.py</span>
+          </div>
+          <div class="pipeline">
+            <div class="pipe-step">
+              <span class="pipe-num">01</span>
+              <h3>Normal-Only Training</h3>
+              <p>Learns the grammar of normal JSON HTTP/API/auth logs (<code>train_normal.txt</code>, 0% attacks). Reserves <code>&lt;UNK&gt;</code> for unseen chars.</p>
+            </div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step highlight">
+              <span class="pipe-num">02</span>
+              <h3>Causal GPT Scoring</h3>
+              <p>Runs autoregressive forward pass wrapped in <code>\n...\n</code>. Computes <code>−log P(c_t | c_&lt;t)</code> for every char + end boundary.</p>
+            </div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step">
+              <span class="pipe-num">03</span>
+              <h3>Localized Surprise</h3>
+              <p>Combines mean NLL (perplexity), top-8 localized spike NLL (catches short SQLi/XSS), and end-of-line NLL (catches truncated JSON).</p>
+            </div>
+            <div class="pipe-arrow">→</div>
+            <div class="pipe-step">
+              <span class="pipe-num">04</span>
+              <h3>Leak-Free Threshold</h3>
+              <p>Calibrates P99 cutoff on <code>val_normal.txt</code> only. Evaluates Precision/Recall/F1/ROC-AUC on held-out labeled test logs.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Log Dataset Inspector</h2>
+              <span class="badge" id="datasetName">data/logs/</span>
+            </div>
+            <div class="dataset-stats" id="datasetStats">Loading dataset stats...</div>
+            <pre class="sample-box" id="datasetSample"></pre>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Key Engineering Choices</h2>
+            </div>
+            <div class="notes-list">
+              <div class="note-item">
+                <h3>Why GPT Beats Bigram on Server Logs</h3>
+                <p>Bigram only sees 1 previous char, so it flags weird chars like <code>&lt;</code> or <code>'</code> but misses long-range mismatches like <code>/healthz → 503 + 22,000ms</code> or truncated JSON.</p>
+              </div>
+              <div class="note-item">
+                <h3>Sliding Window for Long Payloads</h3>
+                <p>Logs longer than <code>block_size</code> are scored with 50%-overlap sliding windows so attacks cannot hide past the context limit.</p>
+              </div>
+              <div class="note-item">
+                <h3>Dedicated <code>&lt;UNK&gt;</code> Token</h3>
+                <p>Characters never seen in normal traffic (e.g. <code>'</code>, <code>&lt;</code>, <code>;</code>, <code>\</code>) map cleanly to <code>&lt;UNK&gt;</code>, naturally incurring high NLL without regex hacks.</p>
+              </div>
+              <div class="note-item">
+                <h3>No Test-Set Leakage</h3>
+                <p>Timestamps span the same month across splits (no temporal shift). Default thresholds come strictly from <code>val_normal.txt</code> percentiles.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>

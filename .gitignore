@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+.env.*
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Large model weights & raw datasets (regenerate via commands in README.md)
+# Note: small JSON reports & training histories (checkpoints/*.json, data/logs/metadata.json) are kept.
+checkpoints/*.pt
+data/input.txt
+data/logs/*.txt
+data/logs/*.jsonl
