@@ -145,6 +145,38 @@ def _select_demo_examples(test_records: list[dict], gpt_scores: np.ndarray) -> l
     return examples
 
 
+def _build_scorers_dict(
+    gpt_val_hybrid: np.ndarray,
+    gpt_test_hybrid: np.ndarray,
+    gpt_val_mean: np.ndarray,
+    gpt_test_mean: np.ndarray,
+    gpt_val_p95: np.ndarray,
+    gpt_test_p95: np.ndarray,
+    bg_val_mean: np.ndarray,
+    bg_test_mean: np.ndarray,
+    y_true: np.ndarray,
+    categories: list[str],
+) -> dict[str, Any]:
+    return {
+        "gpt_hybrid": _evaluate_score_vector(
+            "gpt_hybrid", "GPT Localized Hybrid (Mean + Top-8 + EOS z-score)",
+            gpt_val_hybrid, gpt_test_hybrid, y_true, categories,
+        ),
+        "gpt_mean_nll": _evaluate_score_vector(
+            "gpt_mean_nll", "GPT Mean NLL (Perplexity)",
+            gpt_val_mean, gpt_test_mean, y_true, categories,
+        ),
+        "gpt_p95_nll": _evaluate_score_vector(
+            "gpt_p95_nll", "GPT P95 Char Surprise",
+            gpt_val_p95, gpt_test_p95, y_true, categories,
+        ),
+        "bigram_mean_nll": _evaluate_score_vector(
+            "bigram_mean_nll", "Bigram Baseline Mean NLL (Perplexity)",
+            bg_val_mean, bg_test_mean, y_true, categories,
+        ),
+    }
+
+
 def run_evaluation(
     gpt_ckpt: Path,
     bigram_ckpt: Path,
@@ -167,7 +199,6 @@ def run_evaluation(
 
     print(f"Scoring {len(val_lines)} val-normal + {len(test_lines)} held-out test logs on {target_device}...")
 
-    # 1. GPT model
     gpt_model, gpt_tok, gpt_meta = load_checkpoint(gpt_ckpt, device=target_device)
     gpt_model.eval()
     gpt_val_rows = score_lines_batch(gpt_model, gpt_tok, val_lines, device=target_device, model_type="gpt")
@@ -193,7 +224,6 @@ def run_evaluation(
     gpt_val_hybrid = _attach_hybrid_score(gpt_val_rows, gpt_val_stats)
     gpt_test_hybrid = _attach_hybrid_score(gpt_test_rows, gpt_val_stats)
 
-    # 2. Bigram baseline
     bg_model, bg_tok, bg_meta = load_bigram_checkpoint(bigram_ckpt, device=target_device)
     bg_model.eval()
     bg_val_rows = score_lines_batch(bg_model, bg_tok, val_lines, device=target_device, model_type="bigram")
@@ -203,41 +233,10 @@ def run_evaluation(
     bg_val_ppl = np.exp(np.clip(bg_val_mean, 0, 30))
     bg_test_ppl = np.exp(np.clip(bg_test_mean, 0, 30))
 
-    scorers = {
-        "gpt_hybrid": _evaluate_score_vector(
-            "gpt_hybrid",
-            "GPT Localized Hybrid (Mean + Top-8 + EOS z-score)",
-            gpt_val_hybrid,
-            gpt_test_hybrid,
-            y_true,
-            categories,
-        ),
-        "gpt_mean_nll": _evaluate_score_vector(
-            "gpt_mean_nll",
-            "GPT Mean NLL (Perplexity)",
-            gpt_val_mean,
-            gpt_test_mean,
-            y_true,
-            categories,
-        ),
-        "gpt_p95_nll": _evaluate_score_vector(
-            "gpt_p95_nll",
-            "GPT P95 Char Surprise",
-            gpt_val_p95,
-            gpt_test_p95,
-            y_true,
-            categories,
-        ),
-        "bigram_mean_nll": _evaluate_score_vector(
-            "bigram_mean_nll",
-            "Bigram Baseline Mean NLL (Perplexity)",
-            bg_val_mean,
-            bg_test_mean,
-            y_true,
-            categories,
-        ),
-    }
-
+    scorers = _build_scorers_dict(
+        gpt_val_hybrid, gpt_test_hybrid, gpt_val_mean, gpt_test_mean,
+        gpt_val_p95, gpt_test_p95, bg_val_mean, bg_test_mean, y_true, categories,
+    )
     report = {
         "model_checkpoint": gpt_ckpt.name,
         "bigram_checkpoint": bigram_ckpt.name,
