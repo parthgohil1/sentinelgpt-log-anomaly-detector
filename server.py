@@ -459,6 +459,45 @@ def _resolve_scorer_and_threshold(
     return mode, thr, val_mean, val_std, g_min, g_max
 
 
+def _compute_bigram_comparison(
+    active_device: str,
+    log_line: str,
+    report: dict | None,
+    threshold_mode: str,
+) -> dict | None:
+    """Optionally score a log line with the Bigram baseline for side-by-side comparison."""
+    bg_entry = _get_bigram_baseline(active_device)
+    if bg_entry is None:
+        return None
+    bg_model, bg_tok, _, bg_dev = bg_entry
+    try:
+        with MODEL_CACHE.infer_lock:
+            bg_s = score_line(
+                bg_model, bg_tok, log_line, device=bg_dev, model_type="bigram", include_per_char=False
+            )
+    except Exception:
+        return None
+
+    bg_scorer = (report or {}).get("scorers", {}).get("bigram_mean_nll")
+    if bg_scorer:
+        default_thr = float(bg_scorer["default_threshold"])
+        bg_thr = (
+            float(bg_scorer["thresholds"].get(threshold_mode, default_thr))
+            if threshold_mode != "custom"
+            else default_thr
+        )
+    else:
+        bg_thr = 1.5
+
+    return {
+        "mean_nll": bg_s["mean_nll"],
+        "perplexity": bg_s["perplexity"],
+        "threshold": round(bg_thr, 5),
+        "verdict": "ANOMALOUS" if bg_s["mean_nll"] >= bg_thr else "NORMAL",
+        "latency_ms": bg_s["latency_ms"],
+    }
+
+
 async def api_anomaly_scan(request: Request):
     """Score a single server log line with perplexity + character-level surprise heatmap."""
     try:
@@ -514,36 +553,11 @@ async def api_anomaly_scan(request: Request):
     active_score = float(score_map[mode])
     verdict = "ANOMALOUS" if active_score >= threshold else "NORMAL"
     severity, ratio = _compute_severity(active_score, threshold, val_mean, val_std)
-
-    # Optional live Bigram baseline comparison for side-by-side insight
-    bigram_comp = None
-    if is_log_model:
-        bg_entry = _get_bigram_baseline(active_device)
-        if bg_entry is not None:
-            bg_model, bg_tok, _, bg_dev = bg_entry
-            try:
-                with MODEL_CACHE.infer_lock:
-                    bg_s = score_line(
-                        bg_model, bg_tok, log_line, device=bg_dev, model_type="bigram", include_per_char=False
-                    )
-                bg_thr = (
-                    float(report["scorers"]["bigram_mean_nll"]["thresholds"].get(threshold_mode, report["scorers"]["bigram_mean_nll"]["default_threshold"]))
-                    if (report and "bigram_mean_nll" in report.get("scorers", {}) and threshold_mode != "custom")
-                    else (
-                        float(report["scorers"]["bigram_mean_nll"]["default_threshold"])
-                        if (report and "bigram_mean_nll" in report.get("scorers", {}))
-                        else 1.5
-                    )
-                )
-                bigram_comp = {
-                    "mean_nll": bg_s["mean_nll"],
-                    "perplexity": bg_s["perplexity"],
-                    "threshold": round(bg_thr, 5),
-                    "verdict": "ANOMALOUS" if bg_s["mean_nll"] >= bg_thr else "NORMAL",
-                    "latency_ms": bg_s["latency_ms"],
-                }
-            except Exception:
-                bigram_comp = None
+    bigram_comp = (
+        _compute_bigram_comparison(active_device, log_line, report, threshold_mode)
+        if is_log_model
+        else None
+    )
 
     return JSONResponse(
         {
@@ -755,6 +769,67 @@ async def api_next_tokens(request: Request):
     )
 
 
+def _stream_generate_worker(
+    model,
+    tokenizer,
+    model_name: str,
+    active_device: str,
+    prompt_text: str,
+    ids: list[int],
+    meta: dict,
+    max_new_tokens: int,
+    temperature: float,
+    effective_top_k: int | None,
+    seed,
+    cancel_event: threading.Event,
+    emit,
+    on_finish,
+) -> None:
+    """Run autoregressive token streaming in a background thread."""
+    t0 = time.perf_counter()
+    count = 0
+    try:
+        with MODEL_CACHE.infer_lock:
+            if seed not in (None, "", 0):
+                torch.manual_seed(int(seed))
+            context = torch.tensor([ids], dtype=torch.long, device=active_device)
+            emit(
+                {
+                    "type": "start",
+                    "checkpoint": model_name,
+                    "device": active_device,
+                    "prompt": prompt_text,
+                    "prompt_tokens": len(ids),
+                    "block_size": model.config.block_size,
+                    "best_val_loss": meta.get("best_val_loss"),
+                }
+            )
+            for tok_id in model.stream_generate(
+                context,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_k=effective_top_k,
+            ):
+                if cancel_event.is_set():
+                    break
+                count += 1
+                ch = tokenizer.decode([tok_id])
+                emit({"type": "token", "text": ch, "count": count})
+            elapsed = max(time.perf_counter() - t0, 1e-6)
+            emit(
+                {
+                    "type": "done",
+                    "tokens": count,
+                    "elapsed_s": round(elapsed, 3),
+                    "tok_per_s": round(count / elapsed, 1),
+                }
+            )
+    except Exception as exc:
+        emit({"type": "error", "message": str(exc)})
+    finally:
+        on_finish()
+
+
 async def api_generate_stream(request: Request):
     try:
         body = await request.json()
@@ -792,64 +867,32 @@ async def api_generate_stream(request: Request):
         loop = asyncio.get_running_loop()
         cancel_event = threading.Event()
 
-        def worker() -> None:
-            t0 = time.perf_counter()
-            count = 0
-            try:
-                with MODEL_CACHE.infer_lock:
-                    if seed not in (None, "", 0):
-                        torch.manual_seed(int(seed))
-                    context = torch.tensor([ids], dtype=torch.long, device=active_device)
-                    loop.call_soon_threadsafe(
-                        queue.put_nowait,
-                        _sse_event(
-                            {
-                                "type": "start",
-                                "checkpoint": model_name,
-                                "device": active_device,
-                                "prompt": prompt_text,
-                                "prompt_tokens": len(ids),
-                                "block_size": model.config.block_size,
-                                "best_val_loss": meta.get("best_val_loss"),
-                            }
-                        ),
-                    )
-                    for tok_id in model.stream_generate(
-                        context,
-                        max_new_tokens=max_new_tokens,
-                        temperature=temperature,
-                        top_k=effective_top_k,
-                    ):
-                        if cancel_event.is_set():
-                            break
-                        count += 1
-                        ch = tokenizer.decode([tok_id])
-                        loop.call_soon_threadsafe(
-                            queue.put_nowait,
-                            _sse_event({"type": "token", "text": ch, "count": count}),
-                        )
-                    elapsed = max(time.perf_counter() - t0, 1e-6)
-                    loop.call_soon_threadsafe(
-                        queue.put_nowait,
-                        _sse_event(
-                            {
-                                "type": "done",
-                                "tokens": count,
-                                "elapsed_s": round(elapsed, 3),
-                                "tok_per_s": round(count / elapsed, 1),
-                            }
-                        ),
-                    )
-            except Exception as exc:
-                loop.call_soon_threadsafe(
-                    queue.put_nowait,
-                    _sse_event({"type": "error", "message": str(exc)}),
-                )
-            finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+        def emit(payload: dict) -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, _sse_event(payload))
 
-        thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
+        def on_finish() -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        threading.Thread(
+            target=_stream_generate_worker,
+            args=(
+                model,
+                tokenizer,
+                model_name,
+                active_device,
+                prompt_text,
+                ids,
+                meta,
+                max_new_tokens,
+                temperature,
+                effective_top_k,
+                seed,
+                cancel_event,
+                emit,
+                on_finish,
+            ),
+            daemon=True,
+        ).start()
 
         try:
             while True:
@@ -1003,8 +1046,8 @@ async def api_train_stop(request: Request):
     return JSONResponse({"status": "cancelling"})
 
 
-async def api_train_stream(request: Request):
-    """Train a brand-new mini-GPT checkpoint on pasted text or an uploaded .txt/.pdf file."""
+async def _parse_train_request(request: Request) -> tuple[dict | None, JSONResponse | None]:
+    """Extract and validate run_name, profile, text, and source label from JSON or multipart form."""
     content_type = request.headers.get("content-type", "")
     run_name_raw = ""
     profile_key = "quick"
@@ -1020,34 +1063,34 @@ async def api_train_stream(request: Request):
         if uploaded is not None and hasattr(uploaded, "read"):
             raw_bytes = await uploaded.read()
             if len(raw_bytes) > 10 * 1024 * 1024:
-                return JSONResponse({"error": "Uploaded file exceeds 10 MB limit."}, status_code=400)
+                return None, JSONResponse({"error": "Uploaded file exceeds 10 MB limit."}, status_code=400)
             if raw_bytes:
                 fname = getattr(uploaded, "filename", "upload.txt") or "upload.txt"
                 source_label = fname
                 try:
                     text = _extract_uploaded_text(fname, raw_bytes)
                 except Exception as exc:
-                    return JSONResponse({"error": f"Failed to read file: {exc}"}, status_code=400)
+                    return None, JSONResponse({"error": f"Failed to read file: {exc}"}, status_code=400)
         if not text:
             text = pasted
     else:
         try:
             body = await request.json()
         except Exception:
-            return JSONResponse({"error": "Invalid request body."}, status_code=400)
+            return None, JSONResponse({"error": "Invalid request body."}, status_code=400)
         run_name_raw = str(body.get("run_name", "custom"))
         profile_key = str(body.get("profile", "quick"))
         text = str(body.get("text", ""))
 
     if profile_key not in TRAIN_PROFILES:
-        return JSONResponse({"error": f"Unknown profile: {profile_key!r}"}, status_code=400)
+        return None, JSONResponse({"error": f"Unknown profile: {profile_key!r}"}, status_code=400)
 
     profile = TRAIN_PROFILES[profile_key]
     block_size = int(profile["block_size"])
     text = text.replace("\r\n", "\n")
     min_needed = max(block_size * 12, 1000)
     if len(text) < min_needed:
-        return JSONResponse(
+        return None, JSONResponse(
             {
                 "error": (
                     f"Corpus is too short ({len(text):,} chars). Provide at least "
@@ -1058,8 +1101,222 @@ async def api_train_stream(request: Request):
             status_code=400,
         )
 
-    run_name = _safe_run_name(run_name_raw)
-    ckpt_path = CHECKPOINTS_DIR / f"{run_name}.pt"
+    return {
+        "run_name": _safe_run_name(run_name_raw),
+        "profile_key": profile_key,
+        "profile": profile,
+        "block_size": block_size,
+        "text": text,
+        "source_label": source_label,
+    }, None
+
+
+def _finalize_training_run(
+    ckpt_path: Path,
+    model,
+    tokenizer,
+    cfg: GPTConfig,
+    profile_key: str,
+    run_name: str,
+    device: str,
+    n_params: int,
+    best_val: float,
+    history: list[dict[str, float | int]],
+    t0: float,
+    emit,
+) -> None:
+    """Persist training history JSON, generate a sample preview, and emit the done event."""
+    history_path = ckpt_path.with_name(f"{ckpt_path.stem}_history.json")
+    history_path.write_text(
+        json.dumps(
+            {
+                "model": "gpt",
+                "preset": f"{profile_key} ({run_name})",
+                "config": asdict(cfg),
+                "params": n_params,
+                "best_val_loss": best_val,
+                "history": history,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    sample_ctx = torch.zeros((1, 1), dtype=torch.long, device=device)
+    sample_ids = model.generate(sample_ctx, max_new_tokens=180, temperature=0.8, top_k=40)[0].tolist()
+    emit(
+        {
+            "type": "done",
+            "checkpoint": ckpt_path.name,
+            "params": n_params,
+            "best_val_loss": round(best_val, 5),
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+            "sample": tokenizer.decode(sample_ids),
+        }
+    )
+
+
+def _eval_and_save_step(
+    step: int,
+    max_iters: int,
+    model,
+    tokenizer,
+    train_data,
+    val_data,
+    ckpt_path: Path,
+    profile: dict,
+    profile_key: str,
+    run_name: str,
+    device: str,
+    use_amp: bool,
+    history: list[dict[str, float | int]],
+    best_val: float,
+    t0: float,
+    emit,
+) -> float:
+    """Run validation loss check, checkpoint if improved, and emit a progress event."""
+    losses = estimate_loss(
+        model,
+        train_data,
+        val_data,
+        batch_size=int(profile["batch_size"]),
+        eval_iters=int(profile["eval_iters"]),
+        device=device,
+        use_amp=use_amp,
+    )
+    point = {
+        "step": step,
+        "train_loss": round(losses["train"], 5),
+        "val_loss": round(losses["val"], 5),
+    }
+    history.append(point)
+    saved = False
+    if losses["val"] < best_val:
+        best_val = losses["val"]
+        save_checkpoint(
+            ckpt_path,
+            model=model,
+            tokenizer=tokenizer,
+            history=history,
+            step=step,
+            best_val_loss=best_val,
+            preset=f"{profile_key} ({run_name})",
+        )
+        saved = True
+    emit(
+        {
+            "type": "progress",
+            "step": step,
+            "max_iters": max_iters,
+            "train_loss": point["train_loss"],
+            "val_loss": point["val_loss"],
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+            "best_val_loss": round(best_val, 5),
+            "saved": saved,
+        }
+    )
+    return best_val
+
+
+def _run_train_worker(
+    parsed: dict,
+    ckpt_path: Path,
+    emit,
+    on_finish,
+) -> None:
+    """Execute background GPT training loop and emit SSE progress events."""
+    run_name = parsed["run_name"]
+    profile_key = parsed["profile_key"]
+    profile = parsed["profile"]
+    block_size = parsed["block_size"]
+    text = parsed["text"]
+
+    try:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        use_amp = bool(device == "cuda" and torch.cuda.is_bf16_supported())
+        torch.manual_seed(1337)
+        if device == "cuda":
+            torch.cuda.manual_seed_all(1337)
+
+        tokenizer = CharTokenizer.from_text(text)
+        train_data, val_data = split_data(encode_to_tensor(text, tokenizer), train_ratio=0.9)
+        cfg = GPTConfig(
+            vocab_size=tokenizer.vocab_size,
+            block_size=block_size,
+            n_embd=int(profile["n_embd"]),
+            n_head=int(profile["n_head"]),
+            n_layer=int(profile["n_layer"]),
+            dropout=float(profile["dropout"]),
+        )
+        model = GPTLanguageModel(cfg).to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=float(profile["lr"]))
+        n_params = model.count_parameters()
+        max_iters = int(profile["max_iters"])
+        eval_interval = int(profile["eval_interval"])
+        batch_size = int(profile["batch_size"])
+
+        emit(
+            {
+                "type": "start",
+                "run_name": run_name,
+                "checkpoint": ckpt_path.name,
+                "source": parsed["source_label"],
+                "chars": len(text),
+                "vocab_size": tokenizer.vocab_size,
+                "params": n_params,
+                "device": device,
+                "amp": use_amp,
+                "max_iters": max_iters,
+                "config": asdict(cfg),
+            }
+        )
+
+        history: list[dict[str, float | int]] = []
+        best_val = math.inf
+        t0 = time.perf_counter()
+
+        for step in range(max_iters + 1):
+            if TRAIN_CANCEL_EVENT.is_set():
+                emit({"type": "cancelled", "step": step, "checkpoint": ckpt_path.name if best_val < math.inf else None})
+                break
+
+            if step % eval_interval == 0 or step == max_iters:
+                best_val = _eval_and_save_step(
+                    step, max_iters, model, tokenizer, train_data, val_data, ckpt_path,
+                    profile, profile_key, run_name, device, use_amp, history, best_val, t0, emit,
+                )
+                if step == max_iters:
+                    break
+
+            xb, yb = get_batch(train_data, block_size, batch_size, device)
+            optimizer.zero_grad(set_to_none=True)
+            if use_amp:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    _, loss = model(xb, yb)
+            else:
+                _, loss = model(xb, yb)
+            loss.backward()
+            optimizer.step()
+
+        if not TRAIN_CANCEL_EVENT.is_set():
+            _finalize_training_run(
+                ckpt_path, model, tokenizer, cfg, profile_key, run_name,
+                device, n_params, best_val, history, t0, emit,
+            )
+    except Exception as exc:
+        emit({"type": "error", "message": str(exc)})
+    finally:
+        TRAIN_LOCK.release()
+        on_finish()
+
+
+async def api_train_stream(request: Request):
+    """Train a brand-new mini-GPT checkpoint on pasted text or an uploaded .txt/.pdf file."""
+    parsed, err = await _parse_train_request(request)
+    if err is not None:
+        return err
+    assert parsed is not None
+
+    ckpt_path = CHECKPOINTS_DIR / f"{parsed['run_name']}.pt"
 
     if not TRAIN_LOCK.acquire(blocking=False):
         return JSONResponse({"error": "A training job is already running."}, status_code=409)
@@ -1073,150 +1330,14 @@ async def api_train_stream(request: Request):
         def emit(payload: dict) -> None:
             loop.call_soon_threadsafe(queue.put_nowait, _sse_event(payload))
 
-        def worker() -> None:
-            try:
-                device = "cuda" if torch.cuda.is_available() else "cpu"
-                use_amp = bool(device == "cuda" and torch.cuda.is_bf16_supported())
-                torch.manual_seed(1337)
-                if device == "cuda":
-                    torch.cuda.manual_seed_all(1337)
+        def on_finish() -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
 
-                tokenizer = CharTokenizer.from_text(text)
-                data = encode_to_tensor(text, tokenizer)
-                train_data, val_data = split_data(data, train_ratio=0.9)
-
-                cfg = GPTConfig(
-                    vocab_size=tokenizer.vocab_size,
-                    block_size=block_size,
-                    n_embd=int(profile["n_embd"]),
-                    n_head=int(profile["n_head"]),
-                    n_layer=int(profile["n_layer"]),
-                    dropout=float(profile["dropout"]),
-                )
-                model = GPTLanguageModel(cfg).to(device)
-                optimizer = torch.optim.AdamW(model.parameters(), lr=float(profile["lr"]))
-                n_params = model.count_parameters()
-                max_iters = int(profile["max_iters"])
-                eval_interval = int(profile["eval_interval"])
-                eval_iters = int(profile["eval_iters"])
-                batch_size = int(profile["batch_size"])
-
-                emit(
-                    {
-                        "type": "start",
-                        "run_name": run_name,
-                        "checkpoint": ckpt_path.name,
-                        "source": source_label,
-                        "chars": len(text),
-                        "vocab_size": tokenizer.vocab_size,
-                        "params": n_params,
-                        "device": device,
-                        "amp": use_amp,
-                        "max_iters": max_iters,
-                        "config": asdict(cfg),
-                    }
-                )
-
-                history: list[dict[str, float | int]] = []
-                best_val = math.inf
-                t0 = time.perf_counter()
-
-                for step in range(max_iters + 1):
-                    if TRAIN_CANCEL_EVENT.is_set():
-                        emit({"type": "cancelled", "step": step, "checkpoint": ckpt_path.name if best_val < math.inf else None})
-                        break
-
-                    if step % eval_interval == 0 or step == max_iters:
-                        losses = estimate_loss(
-                            model,
-                            train_data,
-                            val_data,
-                            batch_size=batch_size,
-                            eval_iters=eval_iters,
-                            device=device,
-                            use_amp=use_amp,
-                        )
-                        elapsed = time.perf_counter() - t0
-                        saved = False
-                        point = {
-                            "step": step,
-                            "train_loss": round(losses["train"], 5),
-                            "val_loss": round(losses["val"], 5),
-                        }
-                        history.append(point)
-                        if losses["val"] < best_val:
-                            best_val = losses["val"]
-                            save_checkpoint(
-                                ckpt_path,
-                                model=model,
-                                tokenizer=tokenizer,
-                                history=history,
-                                step=step,
-                                best_val_loss=best_val,
-                                preset=f"{profile_key} ({run_name})",
-                            )
-                            saved = True
-                        emit(
-                            {
-                                "type": "progress",
-                                "step": step,
-                                "max_iters": max_iters,
-                                "train_loss": point["train_loss"],
-                                "val_loss": point["val_loss"],
-                                "elapsed_s": round(elapsed, 2),
-                                "best_val_loss": round(best_val, 5),
-                                "saved": saved,
-                            }
-                        )
-                        if step == max_iters:
-                            break
-
-                    xb, yb = get_batch(train_data, block_size, batch_size, device)
-                    optimizer.zero_grad(set_to_none=True)
-                    if use_amp:
-                        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                            _, loss = model(xb, yb)
-                    else:
-                        _, loss = model(xb, yb)
-                    loss.backward()
-                    optimizer.step()
-
-                if not TRAIN_CANCEL_EVENT.is_set():
-                    history_path = ckpt_path.with_name(f"{ckpt_path.stem}_history.json")
-                    history_path.write_text(
-                        json.dumps(
-                            {
-                                "model": "gpt",
-                                "preset": f"{profile_key} ({run_name})",
-                                "config": asdict(cfg),
-                                "params": n_params,
-                                "best_val_loss": best_val,
-                                "history": history,
-                            },
-                            indent=2,
-                        ),
-                        encoding="utf-8",
-                    )
-                    sample_ctx = torch.zeros((1, 1), dtype=torch.long, device=device)
-                    sample_ids = model.generate(sample_ctx, max_new_tokens=180, temperature=0.8, top_k=40)[0].tolist()
-                    sample = tokenizer.decode(sample_ids)
-                    emit(
-                        {
-                            "type": "done",
-                            "checkpoint": ckpt_path.name,
-                            "params": n_params,
-                            "best_val_loss": round(best_val, 5),
-                            "elapsed_s": round(time.perf_counter() - t0, 2),
-                            "sample": sample,
-                        }
-                    )
-            except Exception as exc:
-                emit({"type": "error", "message": str(exc)})
-            finally:
-                TRAIN_LOCK.release()
-                loop.call_soon_threadsafe(queue.put_nowait, None)
-
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(
+            target=_run_train_worker,
+            args=(parsed, ckpt_path, emit, on_finish),
+            daemon=True,
+        ).start()
 
         try:
             while True:
