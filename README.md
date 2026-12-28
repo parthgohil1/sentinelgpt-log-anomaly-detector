@@ -4,6 +4,20 @@ An end-to-end **unsupervised server log anomaly & intrusion detector** built on 
 
 *(The original Tiny Shakespeare checkpoint `checkpoints/gpt.pt` remains supported as a secondary selectable model in the dropdown.)*
 
+## Screenshots
+
+### Anomaly Scanner — Live SQL Injection Detection & Character Surprise Heatmap
+![SentinelGPT Anomaly Scanner](docs/anomaly-scanner.png)
+
+### Eval & Benchmarks — ROC Curve, Confusion Matrix & KPIs (Leak-Free `val_normal` P99)
+![SentinelGPT Eval Overview](docs/eval-overview.png)
+
+### Score Distribution & Per-Category Detection Rates (GPT vs Bigram)
+![SentinelGPT Score Distribution and Category Breakdown](docs/eval-breakdown.png)
+
+### Architecture Pipeline & Dataset Inspector
+![SentinelGPT Architecture and Dataset Inspector](docs/architecture.png)
+
 ## Evaluation Results (Leak-Free, `val_normal` P99 Threshold)
 
 Trained on **8,000 normal-only logs** (`1.86M` params, `block_size=288`, `bf16` AMP, 110.7s on RTX 3050 Laptop GPU 4 GB), calibrated strictly on **1,200 normal-only val logs**, and evaluated on **1,260 held-out test logs** (560 normal + 70 tricky normal edge cases + 630 anomalies across 7 categories).
